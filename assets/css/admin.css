@@ -1,0 +1,18 @@
+/**
+ * Admin styles for Order API Integration
+ *
+ * @package Order_API_Integration
+ */
+
+.oapi-order-meta-box {
+	padding: 10px 0;
+}
+
+.oapi-order-meta-box p {
+	margin: 8px 0;
+}
+
+.oapi-order-meta-box .button {
+	margin-right: 5px;
+}
+
