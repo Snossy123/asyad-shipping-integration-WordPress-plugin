@@ -123,13 +123,31 @@ class OAPI_Client {
 
 		// Add body for POST/PUT/PATCH requests
 		if ( in_array( strtoupper( $method ), array( 'POST', 'PUT', 'PATCH' ), true ) && ! empty( $body ) ) {
-			$json_body = wp_json_encode( $body );
+			$json_body = wp_json_encode( $body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
 			if ( false === $json_body ) {
 				$error_msg = __( 'Failed to encode request body as JSON.', 'order-api-integration' );
-				error_log( 'OAPI Error: ' . $error_msg );
+				OAPI_Logger::error( $error_msg, array(
+					'json_error' => json_last_error_msg(),
+					'body_preview' => is_array( $body ) ? array_keys( $body ) : gettype( $body ),
+				) );
 				return new WP_Error( 'json_encode_error', $error_msg );
 			}
 			$args['body'] = $json_body;
+			
+			// Log request body in debug mode
+			if ( $this->settings->is_debug_mode() ) {
+				OAPI_Logger::debug( 'Request Body: ' . substr( $json_body, 0, 2000 ), array(
+					'endpoint' => $endpoint,
+					'body_size' => strlen( $json_body ),
+					'body_keys' => is_array( $body ) ? array_keys( $body ) : array(),
+				) );
+			}
+		} elseif ( in_array( strtoupper( $method ), array( 'POST', 'PUT', 'PATCH' ), true ) && empty( $body ) ) {
+			// Log warning if body is empty for POST/PUT/PATCH
+			OAPI_Logger::warning( 'Empty request body for ' . $method . ' request', array(
+				'endpoint' => $endpoint,
+				'method' => $method,
+			) );
 		}
 
 		// Log request in debug mode
@@ -256,9 +274,23 @@ class OAPI_Client {
 			$detailed_errors = array();
 			
 			if ( is_array( $response_data ) ) {
-				// Check for detailed errors in data.errors
+				// Check for detailed errors in data.errors (can be array or object)
 				if ( isset( $response_data['data']['errors'] ) ) {
-					$detailed_errors[] = $response_data['data']['errors'];
+					$errors_data = $response_data['data']['errors'];
+					
+					// Handle different error formats
+					if ( is_array( $errors_data ) ) {
+						// Format: { "errors": { "general": [...], "Consignee": [...], "items": [...] } }
+						foreach ( $errors_data as $field => $field_errors ) {
+							if ( is_array( $field_errors ) ) {
+								$detailed_errors[] = $field . ': ' . implode( ', ', $field_errors );
+							} else {
+								$detailed_errors[] = $field . ': ' . (string) $field_errors;
+							}
+						}
+					} elseif ( is_string( $errors_data ) ) {
+						$detailed_errors[] = $errors_data;
+					}
 				}
 				
 				if ( isset( $response_data['message'] ) ) {
@@ -271,10 +303,31 @@ class OAPI_Client {
 				
 				// Add detailed errors to message if available
 				if ( ! empty( $detailed_errors ) ) {
-					$error_message .= ' - ' . implode( ', ', $detailed_errors );
+					$error_message .= ' - ' . implode( ' | ', $detailed_errors );
 				}
 			} elseif ( is_string( $response_data ) ) {
 				$error_message = sanitize_text_field( $response_data );
+			}
+			
+			// Log full error response for debugging
+			if ( $this->settings->is_debug_mode() ) {
+				OAPI_Logger::debug( 'API Error Response', array(
+					'endpoint' => $endpoint,
+					'status_code' => $response_code,
+					'response_data' => $response_data,
+					'error_message' => $error_message,
+					'detailed_errors' => $detailed_errors,
+				) );
+			}
+			
+			// Check for Warehouse/Storer errors
+			if ( false !== strpos( strtolower( $error_message ), 'storer' ) || 
+				 false !== strpos( strtolower( $error_message ), 'warehouse' ) ||
+				 false !== strpos( strtolower( $error_message ), 'is null' ) ) {
+				$error_message = __( 'Warehouse Configuration Error: The warehouse name "%s" is not valid or not activated for your account. Please contact ASYAD Express to verify your warehouse configuration or update the warehouse name in plugin settings.', 'order-api-integration' );
+				$warehouse_name = $this->settings->get_setting( 'warehouse_name', 'DUBAI_FC' );
+				$error_message = sprintf( $error_message, $warehouse_name );
+				$error_message .= ' ' . __( 'Common warehouse names: DUBAI_FC, MUSCAT_FC, etc. Contact ASYAD support to get the correct warehouse name for your account.', 'order-api-integration' );
 			}
 			
 			// Check for SKU validation errors

@@ -101,6 +101,11 @@ class OAPI_Admin_Settings {
 
 		// Debug Mode
 		$new_settings['debug_mode'] = isset( $_POST['oapi_debug_mode'] ) ? true : false;
+		
+		// Warehouse Name
+		if ( isset( $_POST['oapi_warehouse_name'] ) ) {
+			$new_settings['warehouse_name'] = sanitize_text_field( trim( $_POST['oapi_warehouse_name'] ) );
+		}
 
 		// Save settings
 		$result = $this->settings->update_settings( $new_settings );
@@ -315,6 +320,17 @@ class OAPI_Admin_Settings {
 										</label>
 										<p class="description">
 											<?php esc_html_e( 'When enabled, orders will be automatically pushed to the API on checkout completion.', 'order-api-integration' ); ?>
+										</p>
+									</td>
+								</tr>
+								<tr>
+									<th scope="row">
+										<label for="oapi_warehouse_name"><?php esc_html_e( 'Warehouse Name', 'order-api-integration' ); ?></label>
+									</th>
+									<td>
+										<input type="text" name="oapi_warehouse_name" id="oapi_warehouse_name" value="<?php echo esc_attr( $current_settings['warehouse_name'] ?? 'DUBAI_FC' ); ?>" class="regular-text" placeholder="DUBAI_FC">
+										<p class="description">
+											<?php esc_html_e( 'Warehouse name for order fulfillment (e.g., DUBAI_FC). Required by ASYAD API.', 'order-api-integration' ); ?>
 										</p>
 									</td>
 								</tr>

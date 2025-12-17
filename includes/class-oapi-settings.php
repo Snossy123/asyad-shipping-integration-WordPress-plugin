@@ -35,6 +35,7 @@ class OAPI_Settings {
 		'enabled'      => false,
 		'auto_sync'    => true,
 		'debug_mode'   => false,
+		'warehouse_name' => 'DUBAI_FC', // Default warehouse name
 	);
 
 	/**
@@ -135,6 +136,10 @@ class OAPI_Settings {
 
 		if ( isset( $settings['debug_mode'] ) ) {
 			$sanitized['debug_mode'] = (bool) $settings['debug_mode'];
+		}
+
+		if ( isset( $settings['warehouse_name'] ) ) {
+			$sanitized['warehouse_name'] = sanitize_text_field( trim( $settings['warehouse_name'] ) );
 		}
 
 		return wp_parse_args( $sanitized, $this->get_settings() );

@@ -66,6 +66,31 @@ class OAPI_Orders {
 
 		// Prepare order data according to API schema
 		$order_data = $this->prepare_order_data( $order );
+		
+		// Log prepared order data in debug mode
+		if ( $this->settings->is_debug_mode() ) {
+			OAPI_Logger::debug( 'Prepared Order Data', array(
+				'order_id' => $order->get_id(),
+				'order_data_keys' => array_keys( $order_data ),
+				'has_client_order_ref' => isset( $order_data['ClientOrderRef'] ),
+				'has_warehouse_name' => isset( $order_data['WarehouseName'] ),
+				'has_description' => isset( $order_data['Description'] ),
+				'has_payment_type' => isset( $order_data['PaymentType'] ),
+				'has_total_amount' => isset( $order_data['TotalAmount'] ),
+				'has_consignee' => isset( $order_data['Consignee'] ),
+				'has_items' => isset( $order_data['items'] ),
+				'items_count' => isset( $order_data['items'] ) ? count( $order_data['items'] ) : 0,
+				'order_data_preview' => array(
+					'ClientOrderRef' => $order_data['ClientOrderRef'] ?? 'MISSING',
+					'WarehouseName' => $order_data['WarehouseName'] ?? 'MISSING',
+					'Description' => isset( $order_data['Description'] ) ? substr( $order_data['Description'], 0, 50 ) : 'MISSING',
+					'PaymentType' => $order_data['PaymentType'] ?? 'MISSING',
+					'TotalAmount' => $order_data['TotalAmount'] ?? 'MISSING',
+					'Consignee' => isset( $order_data['Consignee'] ) ? ( is_array( $order_data['Consignee'] ) ? array_keys( $order_data['Consignee'] ) : 'NOT_ARRAY' ) : 'MISSING',
+					'items' => isset( $order_data['items'] ) ? count( $order_data['items'] ) : 'MISSING',
+				),
+			) );
+		}
 
 		// Endpoint: POST /v2/orders/fulfillment (per API documentation v2.1c)
 		$endpoint = '/v2/orders/fulfillment';
@@ -111,7 +136,8 @@ class OAPI_Orders {
 			// Log to WooCommerce logger
 			$error_data = $response->get_error_data();
 			
-			// Check if error is related to SKU validation
+			// Check if error is related to Warehouse/Storer
+			$is_warehouse_error = false;
 			$is_sku_error = false;
 			$invalid_skus = array();
 			
@@ -122,6 +148,30 @@ class OAPI_Orders {
 						? $response_data['data']['errors'] 
 						: wp_json_encode( $response_data['data']['errors'] );
 					
+					// Check for warehouse/storer errors
+					if ( false !== strpos( strtolower( $errors_text ), 'storer' ) ||
+						 false !== strpos( strtolower( $errors_text ), 'warehouse' ) ||
+						 false !== strpos( strtolower( $errors_text ), 'is null' ) ) {
+						$is_warehouse_error = true;
+						
+						// Get warehouse name from settings
+						$warehouse_name = $this->settings->get_setting( 'warehouse_name', 'DUBAI_FC' );
+						
+						$warehouse_error_note = sprintf(
+							__( 'API Error: Warehouse configuration issue detected. The warehouse name "%s" may not be valid or activated for your ASYAD account.', 'order-api-integration' ),
+							$warehouse_name
+						);
+						
+						$warehouse_error_note .= "\n\n" . __( 'Possible Solutions:', 'order-api-integration' ) . "\n";
+						$warehouse_error_note .= __( '1. Contact ASYAD Express support to verify your warehouse configuration.', 'order-api-integration' ) . "\n";
+						$warehouse_error_note .= __( '2. Verify the correct warehouse name for your account (e.g., DUBAI_FC, MUSCAT_FC).', 'order-api-integration' ) . "\n";
+						$warehouse_error_note .= __( '3. Update the warehouse name in WooCommerce → Settings → Order API Integration → Warehouse Name.', 'order-api-integration' ) . "\n";
+						$warehouse_error_note .= __( '4. Ensure your ASYAD account has access to the specified warehouse.', 'order-api-integration' );
+						
+						$order->add_order_note( $warehouse_error_note );
+					}
+					
+					// Check for SKU errors
 					if ( false !== strpos( strtolower( $errors_text ), 'owner/item is not valid' ) ||
 						 false !== strpos( strtolower( $errors_text ), 'sku' ) ||
 						 false !== strpos( strtolower( $errors_text ), 'item is not valid' ) ) {
@@ -193,6 +243,7 @@ class OAPI_Orders {
 			OAPI_Logger::log_order_operation( 'push', $order->get_id(), 'error', $error_msg, array(
 				'error_code' => $response->get_error_code(),
 				'error_data' => $error_data,
+				'is_warehouse_error' => $is_warehouse_error,
 				'is_sku_error' => $is_sku_error,
 				'invalid_skus' => $invalid_skus,
 			) );
@@ -702,10 +753,14 @@ class OAPI_Orders {
 			$total_shipment_value = 1.00;
 		}
 
+		// Get warehouse name from settings (required by API)
+		$warehouse_name = $this->settings->get_setting( 'warehouse_name', 'DUBAI_FC' );
+		
 		// Prepare order data according to ASYADExpress MW v2.1c API schema
 		// All user-facing data is sanitized to prevent XSS and injection attacks
 		$order_data = array(
 			'ClientOrderRef' => sanitize_text_field( (string) $order->get_order_number() ),
+			'WarehouseName'  => sanitize_text_field( $warehouse_name ), // Required by API
 			'Description'    => sanitize_text_field( sprintf( 
 				__( 'WooCommerce Order #%s', 'order-api-integration' ), 
 				$order->get_order_number() 
@@ -828,11 +883,46 @@ class OAPI_Orders {
 		// Validate required fields before returning
 		$validation_errors = $this->validate_order_data( $order_data );
 		if ( ! empty( $validation_errors ) ) {
-			error_log( 'OAPI Validation Errors: ' . implode( ', ', $validation_errors ) );
+			OAPI_Logger::error( 'Order Data Validation Failed', array(
+				'order_id' => $order->get_id(),
+				'errors' => $validation_errors,
+			) );
 			// Log the order data for debugging
 			if ( $this->settings->is_debug_mode() ) {
-				error_log( 'OAPI Order Data: ' . wp_json_encode( $order_data ) );
+				OAPI_Logger::debug( 'Invalid Order Data', array(
+					'order_data' => $order_data,
+				) );
 			}
+		}
+		
+		// Ensure all required fields are present and not empty
+		// Double-check critical fields that API requires
+		if ( empty( $order_data['ClientOrderRef'] ) ) {
+			$order_data['ClientOrderRef'] = (string) $order->get_order_number();
+		}
+		if ( empty( $order_data['WarehouseName'] ) ) {
+			$order_data['WarehouseName'] = $this->settings->get_setting( 'warehouse_name', 'DUBAI_FC' );
+		}
+		if ( empty( $order_data['Description'] ) ) {
+			$order_data['Description'] = sprintf( 'WooCommerce Order #%s', $order->get_order_number() );
+		}
+		if ( empty( $order_data['PaymentType'] ) ) {
+			$order_data['PaymentType'] = 'PREPAID';
+		}
+		if ( ! isset( $order_data['TotalAmount'] ) ) {
+			$order_data['TotalAmount'] = 0;
+		}
+		if ( empty( $order_data['Consignee'] ) || ! is_array( $order_data['Consignee'] ) ) {
+			OAPI_Logger::error( 'Consignee data is missing or invalid', array(
+				'order_id' => $order->get_id(),
+				'consignee' => $order_data['Consignee'] ?? 'NOT_SET',
+			) );
+		}
+		if ( empty( $order_data['items'] ) || ! is_array( $order_data['items'] ) ) {
+			OAPI_Logger::error( 'Items array is missing or invalid', array(
+				'order_id' => $order->get_id(),
+				'items' => $order_data['items'] ?? 'NOT_SET',
+			) );
 		}
 		
 		return $order_data;
